@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tillgänglighet - Nästa 8 Dagar</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .chart-container {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        h2 {
+            color: #0078d4;
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        #loading {
+            text-align: center;
+            padding: 40px;
+            color: #666;
+        }
+        #error {
+            background: #ffebee;
+            color: #c62828;
+            padding: 15px;
+            border-radius: 4px;
+            margin: 20px 0;
+            display: none;
+        }
+        .last-updated {
+            text-align: center;
+            color: #666;
+            font-size: 0.9em;
+            margin-top: 15px;
+        }
+    </style>
+</head>
+<body>
+    <div class="chart-container">
+        <h2>Tillgängliga Frivilliga - Nästa 8 Dagar</h2>
+        <div id="error"></div>
+        <div id="loading">Laddar data...</div>
+        <canvas id="availabilityChart" style="display:none;"></canvas>
+        <div class="last-updated" id="lastUpdated"></div>
+    </div>
+
+    <script>
+        // SharePoint Configuration
+        const SITE_URL = 'https://sjoraddning.sharepoint.com/sites/RSSkrhamn';
+        const LIST_ID = '49fb2448-beea-4d3a-b651-cb235f1ee558';
+        const DAYS_FORWARD = 8;
+
+        // Category colors
+        const CATEGORY_COLORS = {
+            'Jourskeppare': '#0078d4',      // Blue
+            'Skeppare': '#00a4ef',          // Light Blue
+            'Räddningspersoner': '#00cc6a', // Green
+            'Elever': '#f1c40f'             // Yellow
+        };
+
+        // Get today's date at midnight
+        function getTodayMidnight() {
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            return today;
+        }
+
+        // Get date X days from now
+        function getFutureDate(days) {
+            const date = new Date();
+            date.setDate(date.getDate() + days);
+            date.setHours(23, 59, 59, 999);
+            return date;
+        }
+
+        // Format date as YYYY-MM-DD
+        function formatDate(date) {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const day = String(date.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        }
+
+        // Format date for display (e.g., "11 Dec")
+        function formatDisplayDate(dateString) {
+            const date = new Date(dateString + 'T00:00:00');
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Maj', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dec'];
+            return `${date.getDate()} ${months[date.getMonth()]}`;
+        }
+
+        // Fetch data from SharePoint
+        async function fetchSharePointData() {
+            try {
+                const today = getTodayMidnight();
+                const futureDate = getFutureDate(DAYS_FORWARD - 1);
+                
+                // Build OData filter for date range
+                const todayISO = today.toISOString();
+                const futureDateISO = futureDate.toISOString();
+                
+                const apiUrl = `${SITE_URL}/_api/web/lists(guid'${LIST_ID}')/items?` +
+                    `$select=Dag,Kategori,Antal&` +
+                    `$filter=Dag ge datetime'${todayISO}' and Dag le datetime'${futureDateISO}'&` +
+                    `$orderby=Dag asc`;
+
+                const response = await fetch(apiUrl, {
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'application/json;odata=verbose'
+                    }
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                return data.d.results;
+            } catch (error) {
+                console.error('Error fetching data:', error);
+                throw error;
+            }
+        }
+
+        // Process data for chart
+        function processData(items) {
+            // Get all dates in range
+            const today = getTodayMidnight();
+            const dates = [];
+            for (let i = 0; i < DAYS_FORWARD; i++) {
+                const date = new Date(today);
+                date.setDate(date.getDate() + i);
+                dates.push(formatDate(date));
+            }
+
+            // Get all unique categories
+            const categories = [...new Set(items.map(item => item.Kategori))].sort();
+
+            // Create datasets for each category
+            const datasets = categories.map(category => {
+                const data = dates.map(date => {
+                    const item = items.find(i => 
+                        formatDate(new Date(i.Dag)) === date && 
+                        i.Kategori === category
+                    );
+                    return item ? item.Antal : 0;
+                });
+
+                return {
+                    label: category,
+                    data: data,
+                    backgroundColor: CATEGORY_COLORS[category] || '#999999',
+                    borderColor: CATEGORY_COLORS[category] || '#999999',
+                    borderWidth: 1
+                };
+            });
+
+            return {
+                labels: dates.map(formatDisplayDate),
+                datasets: datasets
+            };
+        }
+
+        // Create chart
+        function createChart(data) {
+            const ctx = document.getElementById('availabilityChart').getContext('2d');
+            
+            new Chart(ctx, {
+                type: 'bar',
+                data: data,
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: true,
+                    aspectRatio: 2,
+                    scales: {
+                        x: {
+                            stacked: true,
+                            grid: {
+                                display: false
+                            },
+                            title: {
+                                display: true,
+                                text: 'Datum',
+                                font: {
+                                    size: 14,
+                                    weight: 'bold'
+                                }
+                            }
+                        },
+                        y: {
+                            stacked: true,
+                            beginAtZero: true,
+                            ticks: {
+                                stepSize: 1
+                            },
+                            title: {
+                                display: true,
+                                text: 'Antal Tillgängliga',
+                                font: {
+                                    size: 14,
+                                    weight: 'bold'
+                                }
+                            }
+                        }
+                    },
+                    plugins: {
+                        legend: {
+                            display: true,
+                            position: 'top',
+                            labels: {
+                                padding: 15,
+                                font: {
+                                    size: 12
+                                }
+                            }
+                        },
+                        tooltip: {
+                            mode: 'index',
+                            intersect: false,
+                            callbacks: {
+                                footer: function(tooltipItems) {
+                                    let total = 0;
+                                    tooltipItems.forEach(item => {
+                                        total += item.parsed.y;
+                                    });
+                                    return 'Totalt: ' + total;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            // Show chart, hide loading
+            document.getElementById('availabilityChart').style.display = 'block';
+            document.getElementById('loading').style.display = 'none';
+            
+            // Show last updated time
+            const now = new Date();
+            document.getElementById('lastUpdated').textContent = 
+                `Senast uppdaterad: ${now.toLocaleDateString('sv-SE')} ${now.toLocaleTimeString('sv-SE')}`;
+        }
+
+        // Show error message
+        function showError(message) {
+            const errorDiv = document.getElementById('error');
+            errorDiv.textContent = message;
+            errorDiv.style.display = 'block';
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        // Initialize
+        async function init() {
+            try {
+                const items = await fetchSharePointData();
+                
+                if (items.length === 0) {
+                    showError('Ingen data hittades för de kommande 8 dagarna.');
+                    return;
+                }
+
+                const chartData = processData(items);
+                createChart(chartData);
+            } catch (error) {
+                console.error('Initialization error:', error);
+                showError('Kunde inte ladda data från SharePoint. Kontrollera att du har behörighet till listan.');
+            }
+        }
+
+        // Start when page loads
+        window.addEventListener('load', init);
+    </script>
+</body>
+</html>
